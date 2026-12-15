@@ -1,0 +1,611 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Webpage to Markdown — Local Converter</title>
+<style>
+  :root { color-scheme: light dark; --border: #8885; --accent: #2563eb; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; background: Canvas; color: CanvasText; }
+  main { max-width: 900px; margin: 0 auto; padding: 2rem 1.2rem; }
+  h1 { font-size: clamp(1.5rem, 4vw, 2rem); }
+  .panel { border: 1px solid var(--border); border-radius: 12px; padding: 1rem; margin: 1rem 0; }
+  .picker-row { display:flex; flex-wrap:wrap; gap:.75rem; align-items:center; }
+  button, .file-label { font: inherit; border: 1px solid var(--border); border-radius: 8px; padding: .7rem 1rem; cursor: pointer; background: ButtonFace; color: ButtonText; }
+  button.primary { background: var(--accent); color:white; border-color:var(--accent); }
+  button:focus-visible, .file-label:focus-visible, textarea:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+  #fileInput { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+  #fileInput:focus + .file-label { outline:3px solid var(--accent); outline-offset:3px; }
+  .muted { opacity:.8; }
+  #preview { width:100%; min-height:24rem; resize:vertical; font:14px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; padding:.8rem; border:1px solid var(--border); border-radius:8px; background:Canvas; color:CanvasText; }
+  #status { min-height:1.5em; margin-top:.5rem; }
+  .dragover { outline:3px dashed var(--accent); outline-offset:4px; }
+  footer { font-size:.9rem; opacity:.8; margin-top:2rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Webpage to Markdown</h1>
+
+  <p>Convert saved <strong>.mhtml</strong>, <strong>.mht</strong>,
+  <strong>.html</strong>, or <strong>.htm</strong> webpages into editable Markdown.</p>
+
+  <p class="muted">Offline/local tool: no libraries, network requests, or uploads.</p>
+
+  <section class="panel" id="dropArea" aria-label="File selection">
+    <div class="picker-row">
+      <input id="fileInput" type="file"
+        accept=".mhtml,.mht,.html,.htm,message/rfc822,text/html">
+
+      <label for="fileInput" class="file-label"
+        tabindex="0" role="button" id="pickerLabel">
+        Choose webpage file…
+      </label>
+
+      <button id="convertBtn" class="primary" type="button" disabled>
+        Convert to Markdown
+      </button>
+
+      <button id="downloadBtn" type="button" disabled>
+        Download .md
+      </button>
+
+      <button id="clearBtn" type="button">Clear</button>
+    </div>
+
+    <p id="fileName" class="muted">
+      No file selected. You can also drag a file into this area.
+    </p>
+
+    <div id="status" role="status" aria-live="polite"></div>
+  </section>
+
+  <section class="panel">
+    <label for="preview"><strong>Markdown output (editable)</strong></label>
+
+    <textarea id="preview" spellcheck="false"
+      aria-describedby="previewHelp"
+      placeholder="Converted Markdown will appear here. You can edit it before downloading."
+      disabled></textarea>
+
+    <p id="previewHelp" class="muted">
+      Use Ctrl+A to select all, and Ctrl+C to copy.
+    </p>
+  </section>
+
+  <footer>
+    Conversion is best-effort. Webpage layout, scripts, styles, and embedded media
+    are not reproduced as Markdown. Images are represented by their alt text
+    and/or source reference where available.
+  </footer>
+</main>
+
+<script>
+(() => {
+  "use strict";
+
+  const fileInput = document.getElementById("fileInput");
+  const pickerLabel = document.getElementById("pickerLabel");
+  const convertBtn = document.getElementById("convertBtn");
+  const downloadBtn = document.getElementById("downloadBtn");
+  const clearBtn = document.getElementById("clearBtn");
+  const preview = document.getElementById("preview");
+  const fileName = document.getElementById("fileName");
+  const status = document.getElementById("status");
+  const dropArea = document.getElementById("dropArea");
+
+  let selectedFile = null;
+
+  const supportedExtensions = /\.(mhtml|mht|html|htm)$/i;
+  const mhtmlExtensions = /\.(mhtml|mht)$/i;
+
+  pickerLabel.addEventListener("keydown", e => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      fileInput.click();
+    }
+  });
+
+  fileInput.addEventListener("change", () =>
+    setFile(fileInput.files && fileInput.files[0])
+  );
+
+  convertBtn.addEventListener("click", convertSelected);
+  downloadBtn.addEventListener("click", downloadMarkdown);
+  clearBtn.addEventListener("click", clearAll);
+
+  ["dragenter", "dragover"].forEach(type =>
+    dropArea.addEventListener(type, e => {
+      e.preventDefault();
+      dropArea.classList.add("dragover");
+    })
+  );
+
+  ["dragleave", "drop"].forEach(type =>
+    dropArea.addEventListener(type, e => {
+      e.preventDefault();
+      dropArea.classList.remove("dragover");
+    })
+  );
+
+  dropArea.addEventListener("drop", e => {
+    const file = e.dataTransfer?.files?.[0];
+    if (file) setFile(file);
+  });
+
+  
+function setFile(file) {
+  selectedFile = file || null;
+
+  if (file && !supportedExtensions.test(file.name)) {
+    selectedFile = null;
+    fileInput.value = "";
+    fileName.textContent = "Unsupported file type. Please select an HTML or MHTML file.";
+    convertBtn.disabled = true;
+    downloadBtn.disabled = true;
+    preview.value = "";
+    preview.disabled = true;
+    status.textContent = "Supported formats: .html, .htm, .mhtml, .mht";
+    return;
+  }
+
+  fileName.textContent = file
+    ? `Selected: ${file.name} (${formatBytes(file.size)})`
+    : "No file selected.";
+
+  convertBtn.disabled = !file;
+  downloadBtn.disabled = true;
+  preview.value = "";
+  preview.disabled = true;
+
+  status.textContent = file
+    ? "File ready. Press Enter to convert to Markdown."
+    : "";
+
+  // Automatically focus the Convert button after file selection.
+  if (file) {
+    convertBtn.focus();
+  }
+}
+
+  function clearAll() {
+    selectedFile = null;
+    fileInput.value = "";
+    fileName.textContent =
+      "No file selected. You can also drag a file into this area.";
+    preview.value = "";
+    preview.disabled = true;
+    convertBtn.disabled = true;
+    downloadBtn.disabled = true;
+    status.textContent = "";
+  }
+
+  function formatBytes(n) {
+    if (n < 1024) return `${n} bytes`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / 1024 / 1024).toFixed(2)} MB`;
+  }
+
+  async function convertSelected() {
+    if (!selectedFile) return;
+
+    status.textContent = "Reading and converting file…";
+    convertBtn.disabled = true;
+
+    try {
+      let html;
+
+      if (mhtmlExtensions.test(selectedFile.name)) {
+        // Existing MHTML/MHT processing.
+        const raw = await selectedFile.arrayBuffer();
+        const bytes = new Uint8Array(raw);
+        const mhtmlText = decodeMimeBytes(bytes);
+        html = extractHtmlPart(mhtmlText);
+
+        if (!html) {
+          throw new Error("No HTML part was found in this MHTML file.");
+        }
+
+      } else {
+        // Regular HTML processing.
+        // File.text() handles normal HTML text files.
+        html = await selectedFile.text();
+
+        if (!html.trim()) {
+          throw new Error("The HTML file is empty.");
+        }
+      }
+
+      const markdown = htmlToMarkdown(html);
+
+      if (!markdown.trim()) {
+        throw new Error("No readable content was found in the webpage.");
+      }
+
+      preview.value = markdown.trim() + "\n";
+      preview.disabled = false;
+      downloadBtn.disabled = false;
+
+      status.textContent =
+        "Conversion complete. Review or edit the Markdown, then download.";
+
+      preview.focus();
+
+    } catch (err) {
+      status.textContent =
+        "Conversion failed: " +
+        (err && err.message ? err.message : String(err));
+
+    } finally {
+      convertBtn.disabled = !selectedFile;
+    }
+  }
+
+  // MHTML processing.
+
+  function decodeMimeBytes(bytes) {
+    let s = "";
+    for (let i = 0; i < bytes.length; i += 8192) {
+      s += String.fromCharCode(
+        ...bytes.subarray(i, Math.min(i + 8192, bytes.length))
+      );
+    }
+    return s;
+  }
+
+  function extractHtmlPart(message) {
+    const parts = splitMimeParts(message);
+
+    const htmlParts = parts.filter(p =>
+      /content-type:\s*text\/html/i.test(p.headers)
+    );
+
+    if (htmlParts.length) {
+      htmlParts.sort((a, b) => b.body.length - a.body.length);
+      return decodePart(htmlParts[0]);
+    }
+
+    const idx = message.search(/<!doctype\s+html|<html[\s>]/i);
+    if (idx >= 0) return message.slice(idx);
+
+    return null;
+  }
+
+  function splitMimeParts(message) {
+    const boundaryMatch = message.match(
+      /content-type:\s*multipart\/[^;\r\n]+(?:;[^\r\n]*)?boundary\s*=\s*(?:"([^"]+)"|'([^']+)'|([^;\r\n]+))/i
+    );
+
+    if (!boundaryMatch) {
+      const headerEnd = message.search(/\r?\n\r?\n/);
+
+      if (headerEnd < 0) {
+        return [{ headers: "", body: message }];
+      }
+
+      return [{
+        headers: message.slice(0, headerEnd),
+        body: message.slice(
+          headerEnd + (message[headerEnd + 1] === "\n" ? 2 : 4)
+        )
+      }];
+    }
+
+    const boundary =
+      boundaryMatch[1] || boundaryMatch[2] || boundaryMatch[3].trim();
+
+    const pieces = message.split("--" + boundary);
+    const parts = [];
+
+    for (const piece of pieces) {
+      if (!piece || /^\s*--\s*$/.test(piece.trim())) continue;
+
+      const sep = piece.search(/\r?\n\r?\n/);
+      if (sep < 0) continue;
+
+      parts.push({
+        headers: piece.slice(0, sep),
+        body: piece.slice(
+          sep + (piece[sep + 1] === "\n" ? 2 : 4)
+        ).replace(/\r?\n$/, "")
+      });
+    }
+
+    const expanded = [];
+
+    for (const part of parts) {
+      if (/content-type:\s*multipart\//i.test(part.headers)) {
+        expanded.push(
+          ...splitMimeParts(part.headers + "\r\n\r\n" + part.body)
+        );
+      } else {
+        expanded.push(part);
+      }
+    }
+
+    return expanded;
+  }
+
+  function decodePart(part) {
+    let body = part.body;
+
+    const transfer =
+      (part.headers.match(
+        /content-transfer-encoding:\s*([^\r\n]+)/i
+      ) || [])[1] || "";
+
+    if (/quoted-printable/i.test(transfer)) {
+      body = body.replace(/=\r?\n/g, "");
+      body = body.replace(/=([0-9A-F]{2})/gi, (_, hex) =>
+        String.fromCharCode(parseInt(hex, 16))
+      );
+
+    } else if (/base64/i.test(transfer)) {
+      try {
+        body = atob(body.replace(/\s/g, ""));
+      } catch {
+        // Leave malformed content unchanged.
+      }
+    }
+
+    const charset =
+      (part.headers.match(
+        /charset\s*=\s*["']?([^;"'\s]+)/i
+      ) || [])[1] || "utf-8";
+
+    try {
+      const byteArray = Uint8Array.from(
+        body,
+        c => c.charCodeAt(0) & 255
+      );
+
+      return new TextDecoder(charset, { fatal: false }).decode(byteArray);
+
+    } catch {
+      return body;
+    }
+  }
+
+  // HTML to Markdown conversion.
+
+  
+function htmlToMarkdown(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+
+  doc.querySelectorAll(
+    "script,style,noscript,template,svg,canvas,iframe,object,embed"
+  ).forEach(n => n.remove());
+
+  const root = doc.body || doc.documentElement;
+
+  // Resolve relative URLs using the original HTML document's base URL.
+  const baseElement = doc.querySelector("base[href]");
+  const baseURL = baseElement
+    ? baseElement.href
+    : selectedFile && selectedFile.name
+      ? new URL(selectedFile.name, location.href).href
+      : location.href;
+
+  function resolveURL(url) {
+    if (!url) return "";
+    try {
+      return new URL(url.trim(), baseURL).href;
+    } catch {
+      return url;
+    }
+  }
+
+  function getImageURL(node) {
+    const candidates = [
+      node.getAttribute("src"),
+      node.getAttribute("data-src"),
+      node.getAttribute("data-original"),
+      node.getAttribute("data-lazy-src"),
+      node.getAttribute("data-original-src"),
+      node.getAttribute("data-url"),
+      node.getAttribute("data-fallback-src")
+    ];
+
+    for (const candidate of candidates) {
+      if (candidate && !candidate.startsWith("data:image/gif")) {
+        return resolveURL(candidate);
+      }
+    }
+
+    const srcset =
+      node.getAttribute("srcset") ||
+      node.getAttribute("data-srcset");
+
+    if (srcset) {
+      const first = srcset.split(",")[0].trim().split(/\s+/)[0];
+      if (first) return resolveURL(first);
+    }
+
+    return "";
+  }
+
+  const convert = node => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return node.nodeValue.replace(/\s+/g, " ");
+    }
+
+    if (node.nodeType !== Node.ELEMENT_NODE) return "";
+
+    const tag = node.tagName.toLowerCase();
+
+    // Handle images before processing children.
+    if (tag === "img" || tag === "picture") {
+      const img = tag === "img"
+        ? node
+        : node.querySelector("img");
+
+      if (!img) return "";
+
+      const alt = img.getAttribute("alt") || "Image";
+      const src = getImageURL(img);
+
+      return src
+        ? `![${alt}](${src})`
+        : `[${alt}]`;
+    }
+
+    const children = Array.from(node.childNodes)
+      .map(convert)
+      .join("");
+
+    const txt = children.trim();
+
+    if (tag === "br") return "\n";
+
+    if (/^h[1-6]$/.test(tag)) {
+      return "\n" + "#".repeat(Number(tag[1])) +
+        " " + txt + "\n\n";
+    }
+
+    if ([
+      "p", "div", "section", "article",
+      "header", "footer", "main", "aside"
+    ].includes(tag)) {
+      return txt ? "\n" + txt + "\n\n" : "";
+    }
+
+    if (tag === "blockquote") {
+      return "\n" +
+        txt.split("\n").map(x => "> " + x).join("\n") +
+        "\n\n";
+    }
+
+    if (tag === "strong" || tag === "b") {
+      return txt ? "**" + txt + "**" : "";
+    }
+
+    if (tag === "em" || tag === "i") {
+      return txt ? "*" + txt + "*" : "";
+    }
+
+    if (["del", "s", "strike"].includes(tag)) {
+      return txt ? "~~" + txt + "~~" : "";
+    }
+
+    if (tag === "code") {
+      return txt ? "`" + txt.replace(/`/g, "\\`") + "`" : "";
+    }
+
+    if (tag === "pre") {
+      return "\n```\n" +
+        node.textContent.replace(/\n+$/, "") +
+        "\n```\n\n";
+    }
+
+    if (tag === "a") {
+      const href = resolveURL(node.getAttribute("href"));
+
+      return txt && href
+        ? "[" + txt + "](" + href + ")"
+        : txt;
+    }
+
+    if (tag === "ul" || tag === "ol") {
+      let index = 1;
+
+      const items = Array.from(node.children)
+        .filter(c => c.tagName.toLowerCase() === "li");
+
+      return "\n" + items.map(li => {
+        const itemText = Array.from(li.childNodes)
+          .map(convert)
+          .join("")
+          .trim()
+          .replace(/\n{2,}/g, "\n");
+
+        const marker = tag === "ol"
+          ? `${index++}. `
+          : "- ";
+
+        return marker + itemText.replace(/\n/g, "\n  ");
+
+      }).join("\n") + "\n\n";
+    }
+
+    if (tag === "li") return txt;
+    if (tag === "hr") return "\n---\n\n";
+    if (tag === "table") return tableToMarkdown(node);
+    if (tag === "head") return "";
+
+    return children;
+  };
+
+  function tableToMarkdown(table) {
+    const rows = Array.from(table.querySelectorAll("tr"))
+      .map(row =>
+        Array.from(row.querySelectorAll(":scope > th, :scope > td"))
+          .map(cell =>
+            cell.textContent.trim()
+              .replace(/\s+/g, " ")
+              .replace(/\|/g, "\\|")
+          )
+      )
+      .filter(r => r.length);
+
+    if (!rows.length) return "";
+
+    const cols = Math.max(...rows.map(r => r.length));
+
+    const norm = rows.map(r =>
+      Array.from({ length: cols }, (_, i) => r[i] || "")
+    );
+
+    return "\n" +
+      norm[0].map(x => `| ${x} `).join("") + "|\n" +
+      norm[0].map(() => "| --- ").join("") + "|\n" +
+      norm.slice(1)
+        .map(r => r.map(x => `| ${x} `).join("") + "|")
+        .join("\n") + "\n\n";
+  }
+
+  let out = Array.from(root.childNodes)
+    .map(convert)
+    .join("");
+
+  return out
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
+  // Download Markdown.
+
+  function downloadMarkdown() {
+    if (!preview.value.trim()) return;
+
+    const base = selectedFile
+      ? selectedFile.name.replace(/\.(mhtml|mht|html|htm)$/i, "")
+      : "converted";
+
+    const blob = new Blob(
+      [preview.value],
+      { type: "text/markdown;charset=utf-8" }
+    );
+
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+
+    a.href = url;
+    a.download = (base || "converted") + ".md";
+
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+    status.textContent = "Markdown file download started.";
+  }
+
+})();
+</script>
+</body>
+</html>
